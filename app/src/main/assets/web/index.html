@@ -1,0 +1,44 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+html,body{margin:0;height:100%;background:transparent;overflow:hidden}
+canvas{width:100%;height:100%;display:block}
+#err{position:absolute;top:4px;left:4px;right:4px;font:12px sans-serif;color:#f55}
+</style>
+<script src="https://cubism.live2d.com/sdk-web/cubismcore/live2dcubismcore.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/pixi.js@6.5.10/dist/browser/pixi.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/pixi-live2d-display@0.4.0/dist/cubism4.min.js"></script>
+</head><body>
+<canvas id="c"></canvas><div id="err"></div>
+<script>
+let talking = false;
+function setTalking(b) { talking = b; }
+(async () => {
+  try {
+    const app = new PIXI.Application({
+      view: document.getElementById('c'),
+      backgroundAlpha: 0,
+      resizeTo: window,
+      autoDensity: true,
+      resolution: window.devicePixelRatio || 1
+    });
+    const model = await PIXI.live2d.Live2DModel.from('../model/model.model3.json');
+    app.stage.addChild(model);
+    model.scale.set(1);
+    const s = Math.min(app.screen.width / model.width, app.screen.height / model.height);
+    model.scale.set(s);
+    model.x = (app.screen.width - model.width) / 2;
+    model.y = app.screen.height - model.height;
+    model.internalModel.on('beforeModelUpdate', () => {
+      if (talking) {
+        const v = (Math.sin(performance.now() / 80) + 1) / 2 * 0.9;
+        model.internalModel.coreModel.setParameterValueById('ParamMouthOpenY', v);
+      }
+    });
+  } catch (e) {
+    document.getElementById('err').textContent = 'Model error: ' + e;
+  }
+})();
+</script>
+</body></html>
