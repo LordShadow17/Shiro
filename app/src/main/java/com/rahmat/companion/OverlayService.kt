@@ -1,5 +1,6 @@
 package com.rahmat.companion
 
+import android.animation.ValueAnimator
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
+import android.net.Uri
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
@@ -42,6 +44,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.webkit.WebViewAssetLoader
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.Locale
 import kotlin.math.abs
 
@@ -60,6 +63,11 @@ class OverlayService : Service() {
     private var lastShot: String? = null
 
     private var icon: TextView? = null
+    private var charParams: WindowManager.LayoutParams? = null
+    private var touching = false
+    private var started = false
+    private var autoBusy = false
+    private var lastUserMs = 0L
     private var lastReply = ""
     private var lookAtScreen = true
     private var recognizer: SpeechRecognizer? = null
@@ -91,6 +99,11 @@ class OverlayService : Service() {
             @Suppress("DEPRECATION") intent?.getParcelableExtra("data")
         if (projection == null && data != null) setupProjection(code, data)
         if (charFrame == null) showCharacter()
+        if (!started) {
+            started = true
+            main.postDelayed(autoRunnable, 60_000L)
+            main.postDelayed(wanderRunnable, 20_000L)
+        }
         return START_NOT_STICKY
     }
 
@@ -147,6 +160,16 @@ class OverlayService : Service() {
         return lastShot
     }
 
+    /** The page URL, pointing at the model the user added in the app (if any). */
+    private fun pageUrl(): String {
+        var url = "https://appassets.androidplatform.net/assets/web/index.html"
+        val mf = getSharedPreferences("cfg", Context.MODE_PRIVATE).getString("modelFile", null)
+        if (mf != null && File(filesDir, "model/$mf").exists()) {
+            url += "?model=" + Uri.encode("/usermodel/$mf")
+        }
+        return url
+    }
+
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     private fun showCharacter() {
@@ -159,10 +182,15 @@ class OverlayService : Service() {
         lp.gravity = Gravity.TOP or Gravity.START
         lp.x = 0
         lp.y = dp(250)
+        charParams = lp
 
         val frame = FrameLayout(this)
         val loader = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .addPathHandler(
+                "/usermodel/",
+                WebViewAssetLoader.InternalStoragePathHandler(this, File(filesDir, "model").apply { mkdirs() })
+            )
             .build()
         val wv = WebView(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
@@ -173,7 +201,7 @@ class OverlayService : Service() {
                     view: WebView, request: WebResourceRequest
                 ): WebResourceResponse? = loader.shouldInterceptRequest(request.url)
             }
-            loadUrl("https://appassets.androidplatform.net/assets/web/index.html")
+            loadUrl(pageUrl())
         }
         web = wv
         frame.addView(wv, FrameLayout.LayoutParams(-1, -1))
@@ -212,6 +240,7 @@ class OverlayService : Service() {
                     startX = lp.x; startY = lp.y
                     touchX = e.rawX; touchY = e.rawY
                     dragged = false
+                    touching = true
                     main.postDelayed(quitNow, 2000)
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -229,6 +258,7 @@ class OverlayService : Service() {
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     main.removeCallbacks(quitNow)
+                    touching = false
                     if (!dragged && e.action == MotionEvent.ACTION_UP && e.eventTime - e.downTime < 500) toggleInput()
                 }
             }
@@ -293,6 +323,7 @@ class OverlayService : Service() {
     }
 
     private fun ask(userText: String) {
+        lastUserMs = System.currentTimeMillis()
         showBubble("...")
         val prefs = getSharedPreferences("cfg", Context.MODE_PRIVATE)
         val key = prefs.getString("key", "") ?: ""
@@ -350,6 +381,82 @@ class OverlayService : Service() {
         (icon?.background as? GradientDrawable)?.setColor(Color.WHITE)
     }
 
+    private val autoRunnable = object : Runnable {
+        override fun run() {
+            val prefs = getSharedPreferences("cfg", Context.MODE_PRIVATE)
+            if (prefs.getBoolean("autoTalk", false)) autoComment()
+            val mins = prefs.getInt("autoMinutes", 5).coerceAtLeast(1)
+            main.postDelayed(this, mins * 60_000L)
+        }
+    }
+
+    private val wanderRunnable = object : Runnable {
+        override fun run() {
+            val prefs = getSharedPreferences("cfg", Context.MODE_PRIVATE)
+            if (prefs.getBoolean("wander", true) && !touching && inputBar == null) wanderStep()
+            main.postDelayed(this, 25_000L + (0..20_000).random())
+        }
+    }
+
+    /** Siro looks at the screen on her own and may say something. */
+    private fun autoComment() {
+        if (autoBusy || inputBar != null) return
+        if (System.currentTimeMillis() - lastUserMs < 60_000L) return
+        val prefs = getSharedPreferences("cfg", Context.MODE_PRIVATE)
+        val key = prefs.getString("key", "") ?: ""
+        if (key.isBlank()) return
+        val model = prefs.getString("model", "gemini-2.5-flash") ?: "gemini-2.5-flash"
+        val persona = prefs.getString("persona", "") ?: ""
+        val snapshot = history.toList()
+        autoBusy = true
+        Thread {
+            try {
+                val shot = grabScreen() ?: return@Thread
+                val prompt = "(You decided to glance at my screen on your own. If there is something " +
+                    "interesting or fun to comment on, say one short in-character sentence. " +
+                    "If not, reply with exactly: NOTHING)"
+                val reply = GeminiClient.chat(key, model, persona, snapshot, prompt, shot)
+                if (reply.isNotBlank() && !reply.contains("NOTHING", ignoreCase = true)) {
+                    main.post {
+                        history.add("user" to "[You glanced at my screen on your own]")
+                        history.add("model" to reply)
+                        while (history.size > 40) history.removeAt(0)
+                        saveHistory()
+                        deliverReply(reply)
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                autoBusy = false
+            }
+        }.start()
+    }
+
+    /** Siro strolls to a random spot on the screen. */
+    private fun wanderStep() {
+        val lp = charParams ?: return
+        val frame = charFrame ?: return
+        val dm = resources.displayMetrics
+        val maxX = (dm.widthPixels - lp.width).coerceAtLeast(0)
+        val minY = dp(60)
+        val maxY = (dm.heightPixels - lp.height - dp(60)).coerceAtLeast(minY)
+        val tx = (0..maxX).random()
+        val ty = (minY..maxY).random()
+        val sx = lp.x
+        val sy = lp.y
+        ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 3000
+            addUpdateListener {
+                if (touching) { cancel(); return@addUpdateListener }
+                val f = it.animatedValue as Float
+                lp.x = (sx + (tx - sx) * f).toInt()
+                lp.y = (sy + (ty - sy) * f).toInt()
+                try { wm.updateViewLayout(frame, lp) } catch (_: Exception) {}
+            }
+            start()
+        }
+    }
+
     private fun listen() {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             showBubble("Speech recognition isn't available on this phone.")
@@ -401,6 +508,8 @@ class OverlayService : Service() {
     }
 
     override fun onDestroy() {
+        main.removeCallbacks(autoRunnable)
+        main.removeCallbacks(wanderRunnable)
         charFrame?.let { wm.removeView(it) }
         inputBar?.let { wm.removeView(it) }
         web?.destroy()

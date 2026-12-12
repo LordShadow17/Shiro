@@ -23,7 +23,9 @@ function setTalking(b) { talking = b; }
       autoDensity: true,
       resolution: window.devicePixelRatio || 1
     });
-    const model = await PIXI.live2d.Live2DModel.from('../model/model.model3.json');
+    const q = new URLSearchParams(location.search).get('model');
+    const modelUrl = q ? encodeURI(q) : '../model/model.model3.json';
+    const model = await PIXI.live2d.Live2DModel.from(modelUrl);
     app.stage.addChild(model);
     model.scale.set(1);
     const s = Math.min(app.screen.width / model.width, app.screen.height / model.height);
@@ -37,7 +39,7 @@ function setTalking(b) { talking = b; }
       }
     });
   } catch (e) {
-    document.getElementById('err').textContent = 'Model error: ' + e;
+    document.getElementById('err').textContent = 'No model loaded. Add one in the app. (' + e + ')';
   }
 })();
 </script>

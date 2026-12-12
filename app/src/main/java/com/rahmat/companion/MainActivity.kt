@@ -15,6 +15,9 @@ import android.widget.*
 
 class MainActivity : Activity() {
     private val reqCapture = 1001
+    private val reqFiles = 1002
+    private val reqTree = 1003
+    private lateinit var modelStatus: TextView
 
     private val defaultPersona =
         "You are Siro, a cute, cheerful anime girl who is the user's friendly companion. " +
@@ -44,17 +47,71 @@ class MainActivity : Activity() {
             setText(if (saved == null || saved.startsWith("You are a helpful assistant named Riko")) defaultPersona else saved)
             minLines = 4
         }
+        val autoBox = CheckBox(this).apply {
+            text = "Let Siro glance at my screen and comment on her own"
+            isChecked = prefs.getBoolean("autoTalk", false)
+        }
+        val minutesBox = field("autoMinutes", "5").apply {
+            setText(prefs.getInt("autoMinutes", 5).toString())
+            inputType = InputType.TYPE_CLASS_NUMBER
+        }
+        val wanderBox = CheckBox(this).apply {
+            text = "Let Siro wander around the screen"
+            isChecked = prefs.getBoolean("wander", true)
+        }
         val start = Button(this).apply { text = "Start companion" }
         val stop = Button(this).apply { text = "Stop companion" }
         val clear = Button(this).apply { text = "Clear her memory" }
 
         root.addView(TextView(this).apply { text = "Siro"; textSize = 22f })
+
+        // ----- character model -----
+        modelStatus = TextView(this)
+        refreshModelStatus()
+        val driveBox = EditText(this).apply {
+            hint = "Drive link (public folder, or a zip file link)"
+            setSingleLine()
+        }
+        val driveBtn = Button(this).apply { text = "Add model from Drive link" }
+        val filesBtn = Button(this).apply { text = "Add model files" }
+        val folderBtn = Button(this).apply { text = "Add model folder" }
+        root.addView(label("Character model"))
+        root.addView(modelStatus)
+        root.addView(driveBox)
+        root.addView(driveBtn)
+        root.addView(filesBtn)
+        root.addView(folderBtn)
+        root.addView(TextView(this).apply {
+            text = "Each option replaces the current model, so you can change it any time. Restart the companion afterwards."
+            textSize = 12f
+        })
+        driveBtn.setOnClickListener {
+            val link = driveBox.text.toString()
+            runImport { ModelImporter.fromLink(this, link) }
+        }
+        filesBtn.setOnClickListener {
+            startActivityForResult(
+                Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                }, reqFiles
+            )
+        }
+        folderBtn.setOnClickListener {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), reqTree)
+        }
         root.addView(label("Gemini API key (Google AI Studio)"))
         root.addView(keyBox)
         root.addView(label("Gemini model"))
         root.addView(modelBox)
         root.addView(label("Personality"))
         root.addView(personaBox)
+        root.addView(label("Autonomous behavior"))
+        root.addView(autoBox)
+        root.addView(label("Minutes between her glances (each one uses API quota)"))
+        root.addView(minutesBox)
+        root.addView(wanderBox)
         root.addView(start)
         root.addView(stop)
         root.addView(clear)
@@ -74,6 +131,9 @@ class MainActivity : Activity() {
                 .putString("key", keyBox.text.toString().trim())
                 .putString("model", modelBox.text.toString().trim())
                 .putString("persona", personaBox.text.toString())
+                .putBoolean("autoTalk", autoBox.isChecked)
+                .putInt("autoMinutes", (minutesBox.text.toString().toIntOrNull() ?: 5).coerceAtLeast(1))
+                .putBoolean("wander", wanderBox.isChecked)
                 .apply()
             if (keyBox.text.isBlank()) {
                 Toast.makeText(this, "Enter your Gemini API key first", Toast.LENGTH_SHORT).show()
@@ -94,9 +154,42 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun refreshModelStatus() {
+        val n = getSharedPreferences("cfg", Context.MODE_PRIVATE).getString("modelName", null)
+        modelStatus.text = if (n == null) "No model added yet." else "Current model: $n"
+    }
+
+    /** Runs a model import on a background thread and shows the result. */
+    private fun runImport(work: () -> String) {
+        modelStatus.text = "Importing... big files can take a minute."
+        Thread {
+            val msg = try {
+                "Model ready: ${work()}. Restart the companion to see it."
+            } catch (e: Exception) {
+                "Import failed: ${e.message}"
+            }
+            runOnUiThread {
+                modelStatus.text = msg
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+            }
+        }.start()
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == reqFiles && resultCode == RESULT_OK && data != null) {
+            val uris = mutableListOf<Uri>()
+            data.clipData?.let { for (i in 0 until it.itemCount) uris.add(it.getItemAt(i).uri) }
+            data.data?.let { uris.add(it) }
+            runImport { ModelImporter.fromFiles(this, uris) }
+            return
+        }
+        if (requestCode == reqTree && resultCode == RESULT_OK && data?.data != null) {
+            val tree = data.data!!
+            runImport { ModelImporter.fromTree(this, tree) }
+            return
+        }
         if (requestCode == reqCapture && resultCode == RESULT_OK && data != null) {
             val i = Intent(this, OverlayService::class.java)
                 .putExtra("code", resultCode)

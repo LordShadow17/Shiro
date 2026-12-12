@@ -1,1 +1,1 @@
-Add model.moc3, model.physics3.json, texture_00.png here.
+Optional: model files can also be added from inside the app.
